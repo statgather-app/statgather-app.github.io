@@ -46,7 +46,62 @@ function sanitizeConfig(body, prev) {
   let question = typeof body?.question === 'string' ? body.question : (prev?.question || '');
   question = question.slice(0, 300);
   const allowMultiple = typeof body?.allowMultiple === 'boolean' ? body.allowMultiple : (prev?.allowMultiple ?? false);
-  return { question, dataType, allowMultiple };
+  const locked = typeof body?.locked === 'boolean' ? body.locked : (prev?.locked ?? false);
+  return { question, dataType, allowMultiple, locked };
+}
+
+/* Compute summary statistics server-side to broadcast to students.
+   Mirrors the client's Stats.compute conventions (Moore & McCabe quartiles). */
+function computeSummary(values, dataType) {
+  if (dataType === 'categorical') {
+    const counts = new Map();
+    values.forEach(v => { const k = String(v); counts.set(k, (counts.get(k) || 0) + 1); });
+    const freq = Array.from(counts.entries()).sort((a, b) => b[1] - a[1]);
+    const total = values.length;
+    return {
+      categorical: true,
+      n: total,
+      categories: freq.length,
+      mode: freq[0] ? freq[0][0] : null,
+      modeCount: freq[0] ? freq[0][1] : 0,
+    };
+  }
+  const xs = values.filter(v => Number.isFinite(v)).slice().sort((a, b) => a - b);
+  const n = xs.length;
+  if (!n) return { categorical: false, n: 0 };
+  const sum = xs.reduce((a, b) => a + b, 0);
+  const mean = sum / n;
+  const median = (() => {
+    const m = Math.floor(n / 2);
+    return n % 2 ? xs[m] : (xs[m - 1] + xs[m]) / 2;
+  })();
+  const variance = n > 1 ? xs.reduce((a, b) => a + (b - mean) ** 2, 0) / (n - 1) : 0;
+  const sd = Math.sqrt(variance);
+  const half = Math.floor(n / 2);
+  const lower = xs.slice(0, half);
+  const upper = n % 2 ? xs.slice(half + 1) : xs.slice(half);
+  const q1 = n === 1 ? xs[0] : (() => {
+    const m = Math.floor(lower.length / 2);
+    return lower.length % 2 ? lower[m] : (lower[m - 1] + lower[m]) / 2;
+  })();
+  const q3 = n === 1 ? xs[0] : (() => {
+    const m = Math.floor(upper.length / 2);
+    return upper.length % 2 ? upper[m] : (upper[m - 1] + upper[m]) / 2;
+  })();
+  const iqr = q3 - q1;
+  return {
+    categorical: false,
+    n,
+    mean,
+    median,
+    sd,
+    min: xs[0],
+    max: xs[n - 1],
+    range: xs[n - 1] - xs[0],
+    q1,
+    q3,
+    iqr,
+  };
 }
 
 function json(obj, status = 200) {
@@ -156,6 +211,9 @@ export class Room {
     const prior = cid ? (this.cids[cid] || 0) : 0;
     if (cid) this.presence.set(cid, Date.now());
 
+    if (cfg.locked) {
+      return json({ ok: false, reason: 'locked', allowMultiple: cfg.allowMultiple });
+    }
     if (!cfg.allowMultiple && prior >= 1) {
       return json({ ok: false, reason: 'locked', allowMultiple: cfg.allowMultiple });
     }
@@ -182,7 +240,10 @@ export class Room {
     const cid = q.get('cid');
     if (cid) this.presence.set(cid, Date.now());
     const c = this.meta.config;
-    return json({ ok: true, config: { question: c.question, dataType: c.dataType, allowMultiple: c.allowMultiple } });
+    // Include summary stats so students see live class summary
+    const values = this.entries.map(e => e.value);
+    const summary = computeSummary(values, c.dataType);
+    return json({ ok: true, config: { question: c.question, dataType: c.dataType, allowMultiple: c.allowMultiple, locked: c.locked }, summary });
   }
 
   /* Teacher poll: new submissions since the cursor + the live student count. */
@@ -193,7 +254,7 @@ export class Room {
     const count = this.presenceCount();
     await this.touch();
     const c = this.meta.config;
-    return json({ ok: true, entries: fresh, count, config: { question: c.question, dataType: c.dataType, allowMultiple: c.allowMultiple } });
+    return json({ ok: true, entries: fresh, count, config: { question: c.question, dataType: c.dataType, allowMultiple: c.allowMultiple, locked: c.locked } });
   }
 
   /* TTL: wipe the session once it has been idle for TTL_MS; otherwise reschedule
