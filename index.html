@@ -336,6 +336,17 @@
               <span class="absolute top-.5 left-.5 w-5 h-5 rounded-full bg-white shadow transition-transform duration-200"></span>
             </span>
           </label>
+
+          <label class="flex items-center justify-between gap-3 cursor-pointer select-none pt-3">
+            <span>
+              <span class="block text-sm font-semibold">Lock responses</span>
+              <span class="block text-xs text-ink2 mt-.5">Prevent further student submissions</span>
+            </span>
+            <span id="cfg-locked" role="switch" aria-checked="false" tabindex="0" aria-label="Lock responses"
+                  class="relative shrink-0 w-11 h-6 rounded-full bg-line2 transition-colors duration-200">
+              <span class="absolute top-.5 left-.5 w-5 h-5 rounded-full bg-white shadow transition-transform duration-200"></span>
+            </span>
+          </label>
         </div>
 
         <!-- Live data table -->
@@ -469,6 +480,12 @@
               </button>
             </form>
             <p id="s-mine" class="text-ink3 text-sm text-center mt-4 h-5"></p>
+
+            <!-- Summary statistics for students -->
+            <div id="s-summary" class="hidden mt-6 p-4 bg-panel border border-line rounded-xl2">
+              <h3 class="font-semibold text-sm text-ink2 mb-3">Class summary (so far)</h3>
+              <div id="s-stat-grid" class="grid grid-cols-2 sm:grid-cols-3 gap-px bg-line rounded-lg overflow-hidden"></div>
+            </div>
           </div>
 
           <!-- confirmation -->
@@ -830,13 +847,14 @@ const Teacher = {
   liveId: null,               // dataset students submit into
   dsSeq: 0,                   // id source for datasets
   allowMultiple: false,       // session-level resubmission policy (part of the live config)
+  locked: false,              // teacher-set lock to prevent further submissions
 
   activeDS() { return this.datasets.find(d => d.id === this.activeId) || this.datasets[0]; },
   liveDS()   { return this.datasets.find(d => d.id === this.liveId)   || this.datasets[0]; },
 
   // Live survey config the transport layer reads (question/type from the live
   // dataset + the session resubmission policy). Getter → transport code untouched.
-  get config() { const d = this.liveDS(); return { question: d.config.question, dataType: d.config.dataType, allowMultiple: this.allowMultiple }; },
+  get config() { const d = this.liveDS(); return { question: d.config.question, dataType: d.config.dataType, allowMultiple: this.allowMultiple, locked: this.locked }; },
   // Active-dataset views used by all the render/chart code below.
   get dataset() { return this.activeDS().data; },
   set dataset(v) { this.activeDS().data = v; },
@@ -1084,6 +1102,18 @@ const Teacher = {
     multi.onclick = toggleMulti;
     multi.onkeydown = e => { if (e.key === ' ' || e.key === 'Enter') { e.preventDefault(); toggleMulti(); } };
 
+    const locked = $('#cfg-locked');
+    const toggleLocked = () => {
+      this.locked = !this.locked;
+      locked.setAttribute('aria-checked', String(this.locked));
+      locked.classList.toggle('bg-bad', this.locked);
+      locked.classList.toggle('bg-line2', !this.locked);
+      locked.querySelector('span').style.transform = this.locked ? 'translateX(20px)' : '';
+      this.broadcastConfig();
+    };
+    locked.onclick = toggleLocked;
+    locked.onkeydown = e => { if (e.key === ' ' || e.key === 'Enter') { e.preventDefault(); toggleLocked(); } };
+
     $('#manual-form').onsubmit = e => {
       e.preventDefault();
       const input = $('#manual-input');
@@ -1325,6 +1355,8 @@ const Teacher = {
     // the outlier points all agree with the numbers above them.
     // Horizontal so the value axis matches the histogram and dot plot — the
     // three numeric views line up on the same scale for side-by-side teaching.
+    const s = Stats.compute(xs);
+    const pad = s.range ? s.range * 0.05 : 1; // 5% padding so edges don't clip
     const trace = {
       type: 'box', x: xs, orientation: 'h', name: this.axisTitle(),
       quartilemethod: 'exclusive', boxmean: true,
@@ -1336,7 +1368,7 @@ const Teacher = {
     };
     Plotly.react($('#chart'), [trace], this.baseLayout({
       yaxis: { visible: false, range: [-1, 1] },
-      xaxis: { title: { text: this.axisTitle(), font: { size: 12 } }, gridcolor: CSSVAR('--line'), zeroline: false, tickfont: { family: '"JetBrains Mono", monospace' }, automargin: true },
+      xaxis: { title: { text: this.axisTitle(), font: { size: 12 } }, gridcolor: CSSVAR('--line'), zeroline: false, tickfont: { family: '"JetBrains Mono", monospace' }, automargin: true, range: [s.min - pad, s.max + pad] },
     }), this.cfg);
   },
 
@@ -1351,6 +1383,7 @@ const Teacher = {
     }
     $('#bin-readout').textContent = fmt(this.binWidth);
     const start = Math.floor(s.min / this.binWidth) * this.binWidth;
+    const pad = s.range ? s.range * 0.02 : 0.5; // slight padding so edges don't clip
     const trace = {
       type: 'histogram', x: xs,
       xbins: { start, end: s.max + this.binWidth, size: this.binWidth },
@@ -1359,7 +1392,7 @@ const Teacher = {
     };
     Plotly.react($('#chart'), [trace], this.baseLayout({
       bargap: .04,
-      xaxis: { title: { text: this.axisTitle(), font: { size: 12 } }, gridcolor: 'rgba(0,0,0,0)', tickfont: { family: '"JetBrains Mono", monospace' }, automargin: true },
+      xaxis: { title: { text: this.axisTitle(), font: { size: 12 } }, gridcolor: 'rgba(0,0,0,0)', tickfont: { family: '"JetBrains Mono", monospace' }, automargin: true, range: [start - pad, s.max + this.binWidth + pad] },
       yaxis: { title: { text: 'Frequency', font: { size: 12 } }, gridcolor: CSSVAR('--line'), tickfont: { family: '"JetBrains Mono", monospace' }, rangemode: 'tozero', automargin: true },
     }), this.cfg);
   },
@@ -1382,8 +1415,9 @@ const Teacher = {
       hovertemplate: '%{x}<extra></extra>',
     };
     const maxStack = Math.max(1, ...stackY);
+    const pad = s.range ? s.range * 0.05 : 1; // 5% padding so edges don't clip
     Plotly.react($('#chart'), [trace], this.baseLayout({
-      xaxis: { title: { text: this.axisTitle(), font: { size: 12 } }, gridcolor: CSSVAR('--line'), zeroline: false, tickfont: { family: '"JetBrains Mono", monospace' }, automargin: true },
+      xaxis: { title: { text: this.axisTitle(), font: { size: 12 } }, gridcolor: CSSVAR('--line'), zeroline: false, tickfont: { family: '"JetBrains Mono", monospace' }, automargin: true, range: [s.min - pad, s.max + pad] },
       yaxis: { visible: false, range: [0.3, maxStack + 0.8], fixedrange: true },
     }), this.cfg);
   },
@@ -1491,6 +1525,11 @@ const Teacher = {
     multi.classList.toggle('bg-accent', this.allowMultiple);
     multi.classList.toggle('bg-line2', !this.allowMultiple);
     multi.querySelector('span').style.transform = this.allowMultiple ? 'translateX(20px)' : '';
+    const locked = $('#cfg-locked');
+    locked.setAttribute('aria-checked', String(this.locked));
+    locked.classList.toggle('bg-bad', this.locked);
+    locked.classList.toggle('bg-line2', !this.locked);
+    locked.querySelector('span').style.transform = this.locked ? 'translateX(20px)' : '';
     const a = this.activeDS();
     const canBeLive = this.activeId !== this.liveId && a.origin !== 'sim' && a.origin !== 'derived';
     $('#cfg-setlive').classList.toggle('hidden', !canBeLive);
@@ -2005,14 +2044,16 @@ const Student = {
 
   onConfig(msg) {
     if (!msg) return;
-    const next = { question: msg.question || '…', dataType: msg.dataType || 'continuous', allowMultiple: !!msg.allowMultiple };
-    const key = next.question + '|' + next.dataType + '|' + next.allowMultiple;
+    const next = { question: msg.question || '…', dataType: msg.dataType || 'continuous', allowMultiple: !!msg.allowMultiple, locked: !!msg.locked };
+    const key = next.question + '|' + next.dataType + '|' + next.allowMultiple + '|' + next.locked;
     if (key === this._cfgKey) return; // unchanged since last poll — nothing to redraw
     this._cfgKey = key;
     this.config = next;
     this.applyConfig();
     // If the student already finished, reflect a mid-session toggle change.
     if (!$('#s-done').classList.contains('hidden')) this.refreshDone();
+    // Update class summary if present
+    if (msg.summary) this.renderSummary(msg.summary);
   },
 
   onAck(msg) {
@@ -2106,6 +2147,46 @@ const Student = {
     again.classList.toggle('hidden', !canAgain);
     lockedMsg.classList.toggle('hidden', canAgain);
     lockedMsg.textContent = canAgain ? '' : 'One response per student for this session.';
+  },
+
+  /* Render the class summary statistics sent from the server. */
+  renderSummary(summary) {
+    const grid = $('#s-stat-grid');
+    if (!summary || !summary.n) {
+      grid.innerHTML = '';
+      $('#s-summary').classList.add('hidden');
+      return;
+    }
+    $('#s-summary').classList.remove('hidden');
+    if (summary.categorical) {
+      const cells = [
+        ['n', String(summary.n)],
+        ['Categories', String(summary.categories)],
+        ['Mode', summary.mode || '—'],
+        ['Mode count', String(summary.modeCount)],
+      ];
+      grid.innerHTML = cells.map(([label, val]) => `<div class="bg-surface p-3">
+        <div class="text-[.66rem] uppercase tracking-[.08em] text-ink2 font-bold whitespace-nowrap">${label}</div>
+        <div class="mono text-[1.15rem] leading-tight font-bold mt-1 text-ink truncate" title="${escapeHTML(val)}">${escapeHTML(val)}</div>
+      </div>`).join('');
+    } else {
+      const cells = [
+        ['n', String(summary.n)],
+        ['Mean  x̄', fmt(summary.mean)],
+        ['Median', fmt(summary.median)],
+        ['Std dev  s', summary.n < 2 ? '—' : fmt(summary.sd)],
+        ['IQR', fmt(summary.iqr)],
+        ['Min', fmt(summary.min)],
+        ['Q1', fmt(summary.q1)],
+        ['Q3', fmt(summary.q3)],
+        ['Max', fmt(summary.max)],
+        ['Range', fmt(summary.range)],
+      ];
+      grid.innerHTML = cells.map(([label, val]) => `<div class="bg-surface p-3">
+        <div class="text-[.66rem] uppercase tracking-[.08em] text-ink2 font-bold whitespace-nowrap">${label}</div>
+        <div class="mono text-[1.15rem] leading-tight font-bold mt-1 text-ink truncate" title="${escapeHTML(val)}">${escapeHTML(val)}</div>
+      </div>`).join('');
+    }
   },
 };
 
